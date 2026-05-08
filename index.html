@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Reading Practice</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  :root {
+    --ink: #1a1a1a;
+    --paper: #faf7f2;
+    --paper-2: #f3ede2;
+    --rule: #d9d2c5;
+    --accent: #b54225;
+    --green: #2f6b3a;
+    --green-soft: #d8e8d8;
+    --red-soft: #f0d8d0;
+    --muted: #6b6258;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: 'Inter', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  .serif { font-family: 'Fraunces', Georgia, serif; }
+  .pill { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; }
+  button { font-family: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.5; }
+  .choice-btn {
+    background: white;
+    border: 1.5px solid var(--rule);
+    text-align: left;
+    transition: border-color 120ms, background 120ms, transform 80ms;
+  }
+  .choice-btn:not(:disabled):hover { border-color: var(--ink); }
+  .choice-btn:not(:disabled):active { transform: scale(0.998); }
+  .choice-correct { border-color: var(--green) !important; background: var(--green-soft) !important; }
+  .choice-wrong   { border-color: var(--accent) !important; background: var(--red-soft) !important; }
+  .choice-faded   { opacity: 0.4; }
+  .progress-fill  { transition: width 300ms ease; }
+  .fade-in { animation: fadeIn 260ms ease both; }
+  @keyframes fadeIn { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:translateY(0); } }
+  .reading-passage {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 18px;
+    line-height: 1.72;
+    color: #2a2520;
+    white-space: pre-wrap;
+  }
+  .expl-box {
+    border-left: 3px solid var(--accent);
+    background: white;
+    padding: 14px 18px;
+    line-height: 1.65;
+  }
+  .expl-zh {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--rule);
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+  .btn-primary {
+    background: var(--ink); color: var(--paper); border: none;
+    padding: 14px 28px; font-size: 15px; font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .btn-primary:hover { opacity: 0.85; }
+  @media (max-width: 640px) {
+    .reading-passage { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+// ── CONFIG ────────────────────────────────────────────────────────────────────
+const SESSION_LENGTH = 40;
+const STARTING_RIT   = 211;
+const MIN_RIT        = 191;
+const MAX_RIT        = 241;
+const VALID_BANDS    = [191, 201, 211, 221, 231, 241];
+
+// ── ADAPTIVE ENGINE ───────────────────────────────────────────────────────────
+function nextRit(currentRit, isCorrect, qNum) {
+  const stage    = qNum < 10 ? 'early' : qNum < 25 ? 'mid' : 'late';
+  const stepUp   = stage === 'early' ? 10 : 5;
+  const stepDown = stage === 'late'  ? 5  : 10;
+  let next = isCorrect ? currentRit + stepUp : currentRit - stepDown;
+  next = Math.max(MIN_RIT, Math.min(MAX_RIT, next));
+  return VALID_BANDS.reduce((b, v) => Math.abs(v-next) < Math.abs(b-next) ? v : b, VALID_BANDS[0]);
+}
+
+function pickQuestion(bank, targetRit, askedIds) {
+  const pool = bank.filter(q => !askedIds.has(q.id));
+  if (!pool.length) return null;
+  return pool
+    .map(q => ({ q, dist: Math.abs(q.rit_band - targetRit), r: Math.random() }))
+    .sort((a, b) => a.dist - b.dist || a.r - b.r)[0].q;
+}
+
+function estimateFinalRit(history) {
+  if (!history.length) return STARTING_RIT;
+  const tail = history.slice(-10);
+  const ok   = tail.filter(h => h.correct);
+  if (!ok.length) return Math.round(tail.reduce((s,h) => s+h.rit_band, 0)/tail.length) - 5;
+  return Math.round(ok.reduce((s,h) => s+h.rit_band, 0)/ok.length - tail.filter(h=>!h.correct).length*0.5);
+}
+
+const SKILL_LABELS = {
+  main_idea: 'Main Idea', vocabulary: 'Vocabulary',
+  inference: 'Inference', literary: 'Literary Elements',
+};
+
+// ── PROGRESS BAR ──────────────────────────────────────────────────────────────
+function ProgressBar({ current, total }) {
+  return (
+    <div style={{ marginBottom: 6 }}>
+      <div style={{ marginBottom:5 }}>
+        <span className="pill" style={{ color:'var(--muted)' }}>Question {current} of {total}</span>
+      </div>
+      <div style={{ height:3, background:'var(--rule)', borderRadius:2 }}>
+        <div className="progress-fill" style={{ height:'100%', width:`${(current/total)*100}%`, background:'var(--ink)', borderRadius:2 }} />
+      </div>
+    </div>
+  );
+}
+
+// ── QUESTION ──────────────────────────────────────────────────────────────────
+function Question({ question, questionNumber, total, onAnswer }) {
+  const [selected,  setSelected]  = useState(null);
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    setSelected(null);
+    setSubmitted(false);
+  }, [question.id]);
+
+  function submit(idx) {
+    if (submitted) return;
+    setSelected(idx);
+    setSubmitted(true);
+  }
+
+  function handleNext() {
+    const isCorrect = selected === question.answer;
+    onAnswer(isCorrect, selected);
+  }
+
+  const isLast = questionNumber >= total;
+
+  return (
+    <div className="fade-in" style={{ maxWidth:720, margin:'0 auto', padding:'36px 24px 64px' }}>
+      <ProgressBar current={questionNumber} total={total} />
+
+      <div style={{ margin:'18px 0' }}>
+        <span className="pill" style={{ background:'var(--paper-2)', padding:'5px 10px' }}>
+          {SKILL_LABELS[question.skill]}
+        </span>
+      </div>
+
+      {question.passage && (
+        <div className="reading-passage" style={{ marginBottom:28, paddingBottom:24, borderBottom:'1px solid var(--rule)' }}>
+          {question.passage}
+        </div>
+      )}
+
+      <div className="serif" style={{ fontSize:21, fontWeight:500, lineHeight:1.4, marginBottom:20 }}>
+        {question.question}
+      </div>
+
+      <div style={{ display:'flex', flexDirection:'column', gap:9 }}>
+        {question.choices.map((choice, idx) => {
+          const isCorrect  = idx === question.answer;
+          const isSelected = idx === selected;
+          let cls = 'choice-btn';
+          if (submitted && isCorrect)             cls += ' choice-correct';
+          else if (submitted && isSelected)       cls += ' choice-wrong';
+          else if (submitted)                     cls += ' choice-faded';
+          return (
+            <button key={idx} className={cls} onClick={() => submit(idx)} disabled={submitted}
+              style={{ padding:'13px 18px', fontSize:15, lineHeight:1.5, display:'flex', alignItems:'flex-start', gap:12, color:'var(--ink)' }}>
+              <span style={{ fontWeight:700, color:'var(--muted)', minWidth:18, fontSize:13, marginTop:2 }}>
+                {['A','B','C','D'][idx]}
+              </span>
+              <span style={{ flex:1 }}>{choice}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ── INLINE EXPLANATION ── */}
+      {submitted && (
+        <div className="fade-in" style={{ marginTop:22 }}>
+
+          {/* Correct / Wrong label */}
+          <div style={{ fontSize:14, fontWeight:700, marginBottom:10,
+            color: selected === question.answer ? 'var(--green)' : 'var(--accent)' }}>
+            {selected === question.answer ? '✓ Correct' : `✗ Incorrect — correct answer was ${['A','B','C','D'][question.answer]}: ${question.choices[question.answer]}`}
+          </div>
+
+          {/* Explanation panel */}
+          <div className="expl-box">
+            <div className="pill" style={{ color:'var(--muted)', marginBottom:8 }}>Explanation</div>
+            <div style={{ fontSize:14 }}>{question.explanation}</div>
+            {question.explanation_zh && (
+              <div className="expl-zh">
+                <span className="pill" style={{ color:'var(--muted)', marginRight:6 }}>中文解析</span>
+                {question.explanation_zh}
+              </div>
+            )}
+          </div>
+
+          <button className="btn-primary" onClick={handleNext} style={{ marginTop:18 }}>
+            {isLast ? 'See results →' : 'Next question →'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── RESULTS ───────────────────────────────────────────────────────────────────
+function Results({ history, onRestart }) {
+  const correct     = history.filter(h => h.correct).length;
+  const total       = history.length;
+  const pct         = Math.round((correct/total)*100);
+  const ritEstimate = estimateFinalRit(history);
+
+  const bySkill = {};
+  history.forEach(h => {
+    if (!bySkill[h.skill]) bySkill[h.skill] = { correct:0, total:0 };
+    bySkill[h.skill].total++;
+    if (h.correct) bySkill[h.skill].correct++;
+  });
+
+  const wrong = history.filter(h => !h.correct);
+
+  return (
+    <div className="fade-in" style={{ maxWidth:720, margin:'0 auto', padding:'56px 24px 80px' }}>
+      <div className="pill" style={{ color:'var(--accent)' }}>Session complete</div>
+      <h1 className="serif" style={{ fontSize:44, fontWeight:500, lineHeight:1.05, margin:'14px 0 30px', letterSpacing:'-0.02em' }}>
+        Here's how you did.
+      </h1>
+
+      <div style={{
+        display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:18,
+        padding:'22px', border:'1px solid var(--rule)', background:'white', marginBottom:40,
+      }}>
+        {[['Correct', `${correct}/${total}`, false], ['Accuracy', `${pct}%`, false], ['RIT estimate', ritEstimate, true]].map(([label,val,accent]) => (
+          <div key={label}>
+            <div className="serif" style={{ fontSize:32, fontWeight:500, lineHeight:1, color: accent ? 'var(--accent)' : 'var(--ink)' }}>{val}</div>
+            <div className="pill" style={{ color:'var(--muted)', marginTop:7 }}>{label}</div>
+          </div>
+        ))}
+      </div>
+
+      <h2 className="serif" style={{ fontSize:22, fontWeight:500, marginBottom:14 }}>By skill</h2>
+      <div style={{ marginBottom:40 }}>
+        {Object.entries(bySkill).map(([skill, s]) => {
+          const sp = Math.round((s.correct/s.total)*100);
+          return (
+            <div key={skill} style={{ padding:'12px 0', borderBottom:'1px solid var(--rule)' }}>
+              <div style={{ display:'flex', justifyContent:'space-between', marginBottom:7 }}>
+                <span style={{ fontWeight:600 }}>{SKILL_LABELS[skill]}</span>
+                <span style={{ color:'var(--muted)', fontSize:13 }}>{s.correct}/{s.total} — {sp}%</span>
+              </div>
+              <div style={{ height:4, background:'var(--paper-2)' }}>
+                <div style={{ height:'100%', width:`${sp}%`, background: sp>=75?'var(--green)':sp>=50?'var(--ink)':'var(--accent)' }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {wrong.length > 0 && (
+        <>
+          <h2 className="serif" style={{ fontSize:22, fontWeight:500, marginBottom:5 }}>Review</h2>
+          <p style={{ color:'var(--muted)', marginBottom:18, fontSize:14 }}>
+            {wrong.length} question{wrong.length!==1?'s':''} to revisit.
+          </p>
+          {wrong.map(h => <ReviewItem key={h.q.id} item={h} />)}
+        </>
+      )}
+
+      <button className="btn-primary" onClick={onRestart} style={{ marginTop:36 }}>
+        Start a new session →
+      </button>
+    </div>
+  );
+}
+
+function ReviewItem({ item }) {
+  const [open, setOpen] = useState(false);
+  const q = item.q;
+  return (
+    <div style={{ borderBottom:'1px solid var(--rule)', padding:'14px 0' }}>
+      <button onClick={() => setOpen(!open)} style={{
+        background:'none', border:'none', padding:0, width:'100%',
+        textAlign:'left', display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:14,
+      }}>
+        <div style={{ flex:1 }}>
+          <span className="pill" style={{ color:'var(--muted)' }}>{SKILL_LABELS[q.skill]} · RIT {q.rit_band}</span>
+          <div style={{ marginTop:5, fontWeight:500, fontSize:15 }}>{q.question}</div>
+        </div>
+        <span style={{ color:'var(--muted)', fontSize:13, marginTop:3 }}>{open?'−':'+'}</span>
+      </button>
+
+      {open && (
+        <div className="fade-in" style={{ marginTop:14 }}>
+          {q.passage && (
+            <div className="reading-passage" style={{ fontSize:15, padding:'12px 16px', background:'var(--paper-2)', marginBottom:12 }}>
+              {q.passage}
+            </div>
+          )}
+          <div style={{ fontSize:14, marginBottom:8 }}>
+            <span style={{ color:'var(--accent)', fontWeight:600 }}>Your answer: </span>
+            {item.selected !== null ? q.choices[item.selected] : <em>No answer</em>}
+          </div>
+          <div style={{ fontSize:14, marginBottom:14 }}>
+            <span style={{ color:'var(--green)', fontWeight:600 }}>Correct answer: </span>
+            {q.choices[q.answer]}
+          </div>
+          <div className="expl-box">
+            <div className="pill" style={{ color:'var(--muted)', marginBottom:8 }}>Explanation</div>
+            <div style={{ fontSize:14 }}>{q.explanation}</div>
+            {q.explanation_zh && (
+              <div className="expl-zh" style={{ fontSize:13 }}>
+                <span className="pill" style={{ color:'var(--muted)', marginRight:6 }}>中文解析</span>
+                {q.explanation_zh}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── WELCOME ───────────────────────────────────────────────────────────────────
+function Welcome({ onStart, bankSize }) {
+  return (
+    <div className="fade-in" style={{ maxWidth:720, margin:'0 auto', padding:'80px 24px 80px' }}>
+      <div className="pill" style={{ color:'var(--accent)' }}>Reading Practice</div>
+      <h1 className="serif" style={{ fontSize:48, fontWeight:500, lineHeight:1.05, margin:'16px 0 20px', letterSpacing:'-0.02em' }}>
+        Map Reading<br />Practice
+      </h1>
+      <p style={{ fontSize:17, color:'var(--muted)', lineHeight:1.7, maxWidth:480, marginBottom:40 }}>
+        {SESSION_LENGTH} adaptive questions drawn from a bank of {bankSize}.
+        Your difficulty adjusts as you go.
+      </p>
+      <button className="btn-primary" onClick={onStart}>
+        Start session →
+      </button>
+    </div>
+  );
+}
+
+// ── ROOT ──────────────────────────────────────────────────────────────────────
+function App() {
+  const [bank,    setBank]    = useState(null);
+  const [error,   setError]   = useState(null);
+  const [phase,   setPhase]   = useState('welcome');
+  const [current, setCurrent] = useState(null);
+  const [rit,     setRit]     = useState(STARTING_RIT);
+  const [history, setHistory] = useState([]);
+  const [asked,   setAsked]   = useState(new Set());
+
+  useEffect(() => {
+    fetch('questions.json').then(r=>r.json()).then(setBank).catch(e=>setError(e.message));
+  }, []);
+
+  function start() {
+    const fresh = new Set();
+    const q = pickQuestion(bank, STARTING_RIT, fresh);
+    setAsked(fresh); setHistory([]); setRit(STARTING_RIT);
+    setCurrent(q); setPhase('playing');
+  }
+
+  function handleAnswer(isCorrect, selected) {
+    const newHistory = [...history, { q:current, correct:isCorrect, selected, rit_band:current.rit_band, skill:current.skill }];
+    const newAsked   = new Set(asked); newAsked.add(current.id);
+    setHistory(newHistory); setAsked(newAsked);
+    if (newHistory.length >= SESSION_LENGTH) { setPhase('done'); return; }
+    const nextR = nextRit(rit, isCorrect, newHistory.length);
+    setRit(nextR);
+    const nextQ = pickQuestion(bank, nextR, newAsked);
+    if (!nextQ) { setPhase('done'); return; }
+    setCurrent(nextQ);
+  }
+
+  if (error)   return <div style={{padding:40}}>Failed to load questions.json: {error}</div>;
+  if (!bank)   return <div style={{padding:40,color:'var(--muted)'}}>Loading…</div>;
+  if (phase === 'welcome') return <Welcome onStart={start} bankSize={bank.length} />;
+  if (phase === 'playing') return <Question question={current} questionNumber={history.length+1} total={SESSION_LENGTH} onAnswer={handleAnswer} />;
+  if (phase === 'done')    return <Results history={history} onRestart={start} />;
+  return null;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
